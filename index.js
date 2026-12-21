@@ -1,109 +1,144 @@
 const mineflayer = require('mineflayer');
 const mc = require('minecraft-protocol');
 const fs = require('fs');
+const os = require('os');
 const express = require('express');
 const { keep_alive, app } = require("./keep_alive");
 
-// JSON verilerini okumak için gerekli
+// Express ayarları
 app.use(express.json());
 keep_alive();
 
+// Config
 let rawdata = fs.readFileSync('config.json');
 let data = JSON.parse(rawdata);
 
-var host = data["ip"];
-var port = parseInt(data["port"]) || 25565;
-var username = data["name"];
-var version = data["version"] || "1.20.1";
-var botActive = false;
-var bot;
+const host = data["ip"];
+const port = parseInt(data["port"]) || 25565;
+const username = data["name"];
+const version = data["version"] || "1.20.1";
 
-// Chat mesajlarını kaydetmek için fonksiyon
+let botActive = false;
+let bot = null;
+let reconnectTimer = null;
+let manuallyStopped = false;
+
+// CPU ölçümü
+let previousCpu = process.cpuUsage();
+let previousCpuTime = process.hrtime.bigint();
+
+// Sohbet mesajlarını kaydet
 function saveChatMessage(username, message) {
     let messages = [];
+
     if (fs.existsSync('chat.json')) {
         try {
-            const data = fs.readFileSync('chat.json', 'utf8');
-            messages = JSON.parse(data);
-        } catch(e) { messages = []; }
+            messages = JSON.parse(fs.readFileSync('chat.json', 'utf8'));
+        } catch (e) {
+            messages = [];
+        }
     }
-    
+
     messages.push({ user: username, msg: message });
-    if (messages.length > 20) messages.shift();
-    
+
+    if (messages.length > 100) {
+        messages.shift();
+    }
+
     fs.writeFileSync('chat.json', JSON.stringify(messages));
 }
 
+// Yeniden bağlanma zamanlayıcısı
+function scheduleReconnect(delay = 5000) {
+    if (manuallyStopped || reconnectTimer) return;
+
+    reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        checkAndConnect();
+    }, delay);
+}
+
+// Bot oluştur
 function createBot() {
     if (botActive) return;
-    botActive = true;
-    var connected = 0;
-    var movementTimeout = null;
 
-    bot = mineflayer.createBot({ 
-        host: host, 
-        port: port, 
-        username: username, 
+    botActive = true;
+    manuallyStopped = false;
+
+    let connected = 0;
+    let movementTimeout = null;
+    let botEnded = false;
+
+    bot = mineflayer.createBot({
+        host: host,
+        port: port,
+        username: username,
         version: version,
         physicsEnabled: true
     });
 
-    bot.on('chat', (username, message) => {
-        if (username === bot.username) return; 
-        console.log(`${username}: ${message}`);
-        saveChatMessage(username, message);
-    });
-
-    bot.on('entityHurt', (entity) => {
-        if (entity === bot.entity) {
-            const yaw = bot.entity.yaw;
-            const knockbackStrength = 0.4;
-            bot.entity.velocity.x += -Math.sin(yaw) * knockbackStrength;
-            bot.entity.velocity.z += Math.cos(yaw) * knockbackStrength;
-            bot.entity.velocity.y += 0.2;
-        }
-    });
-
     function stopAllMovement() {
-        ['forward', 'back', 'left', 'right', 'jump', 'sneak', 'sprint'].forEach(ctrl => {
-            try { bot.setControlState(ctrl, false); } catch(e) {}
-        });
+        if (!bot) return;
+
+        ['forward', 'back', 'left', 'right', 'jump', 'sneak', 'sprint']
+            .forEach(ctrl => {
+                try {
+                    bot.setControlState(ctrl, false);
+                } catch (e) {}
+            });
     }
 
     function randomMovement() {
-        if (!botActive || connected === 0) return;
-        var waitTime = Math.floor(Math.random() * 12000) + 8000;
+        if (!botActive || connected === 0 || !bot || !bot.entity) return;
+
+        const waitTime = Math.floor(Math.random() * 12000) + 8000;
+
         movementTimeout = setTimeout(() => {
-            if (!botActive || connected === 0) return;
-            var currentYaw = bot.entity.yaw;
-            var targetYaw = currentYaw + (Math.random() * 1.5) - 0.75;
-            var targetPitch = (Math.random() * 0.6) - 0.3;
+            if (!botActive || connected === 0 || !bot || !bot.entity) return;
+
+            const currentYaw = bot.entity.yaw;
+            const targetYaw = currentYaw + (Math.random() * 1.5) - 0.75;
+            const targetPitch = (Math.random() * 0.6) - 0.3;
+
             bot.look(targetYaw, targetPitch, false);
+
             if (Math.random() < 0.3) {
                 randomMovement();
                 return;
             }
-            var moveDuration = Math.floor(Math.random() * 2500) + 1500;
-            var actions = ['forward', 'forward', 'forward', 'back', 'left', 'right'];
-            var action = actions[Math.floor(Math.random() * actions.length)];
+
+            const moveDuration = Math.floor(Math.random() * 2500) + 1500;
+            const actions = ['forward', 'forward', 'forward', 'back', 'left', 'right'];
+            const action = actions[Math.floor(Math.random() * actions.length)];
+
             if (action === 'forward' && Math.random() < 0.4) {
                 bot.setControlState('sprint', true);
             }
+
             bot.setControlState(action, true);
-            var midLookTimeout = setTimeout(() => {
-                if (!botActive || connected === 0) return;
-                bot.look(targetYaw + (Math.random() * 0.4) - 0.2, targetPitch, false);
+
+            const midLookTimeout = setTimeout(() => {
+                if (!botActive || connected === 0 || !bot || !bot.entity) return;
+
+                bot.look(
+                    targetYaw + (Math.random() * 0.4) - 0.2,
+                    targetPitch,
+                    false
+                );
             }, moveDuration / 2);
+
             movementTimeout = setTimeout(() => {
                 clearTimeout(midLookTimeout);
                 stopAllMovement();
                 randomMovement();
             }, moveDuration);
+
         }, waitTime);
     }
 
     function waitForGround() {
-        if (!bot || !bot.entity) return;
+        if (!bot || !bot.entity || !botActive) return;
+
         if (bot.entity.onGround) {
             connected = 1;
             console.log("Yerde, hareketler başlatıldı!");
@@ -113,62 +148,156 @@ function createBot() {
         }
     }
 
-    bot.on('login', () => console.log("Sunucuya giriş yapıldı."));
-    
+    // Sohbet
+    bot.on('chat', (playerName, message) => {
+        if (playerName === bot.username) return;
+
+        console.log(`${playerName}: ${message}`);
+        saveChatMessage(playerName, message);
+    });
+
+    // Hasar tepkisi
+    bot.on('entityHurt', (entity) => {
+        if (entity === bot.entity && bot.entity) {
+            const yaw = bot.entity.yaw;
+            const knockbackStrength = 0.4;
+
+            bot.entity.velocity.x += -Math.sin(yaw) * knockbackStrength;
+            bot.entity.velocity.z += Math.cos(yaw) * knockbackStrength;
+            bot.entity.velocity.y += 0.2;
+        }
+    });
+
+    bot.on('login', () => {
+        console.log("Sunucuya giriş yapıldı.");
+    });
+
     bot.on('spawn', () => {
         connected = 0;
+
         console.log("Spawn olundu, giriş yapılıyor...");
+
         bot.chat('/register nexaria nexaria');
-        setTimeout(() => { bot.chat('/login nexaria'); }, 3000);
+
+        setTimeout(() => {
+            if (botActive && bot) {
+                bot.chat('/login nexaria');
+            }
+        }, 3000);
+
         setTimeout(waitForGround, 6000);
     });
 
-    bot.on('error', (err) => console.log('Hata:', err.message));
+    bot.on('error', (err) => {
+        console.log('Hata:', err.message);
+    });
 
     bot.on('end', () => {
+        if (botEnded) return;
+        botEnded = true;
+
         botActive = false;
         connected = 0;
-        if (movementTimeout) clearTimeout(movementTimeout);
+
+        if (movementTimeout) {
+            clearTimeout(movementTimeout);
+        }
+
         stopAllMovement();
-        console.log("Bot düştü, 5 saniye sonra tekrar bağlanıyor...");
-        setTimeout(checkAndConnect, 5000);
+
+        console.log("Bot bağlantısı kesildi.");
+
+        if (!manuallyStopped) {
+            console.log("5 saniye sonra tekrar bağlanılacak...");
+            scheduleReconnect(5000);
+        }
     });
 }
 
+// Bağlantıyı kontrol et
 function checkAndConnect() {
-    if (!botActive) {
-        mc.ping({ host: host, port: port, closeTimeout: 8000 }, (err) => {
-            if (!err) createBot();
-            else console.log("Sunucu kapalı, bekleniyor...");
-        });
-    }
+    if (botActive || manuallyStopped) return;
+
+    mc.ping(
+        {
+            host: host,
+            port: port,
+            closeTimeout: 8000
+        },
+        (err) => {
+            if (!err) {
+                createBot();
+            } else {
+                console.log("Sunucu kapalı, tekrar denenecek...");
+                scheduleReconnect(10000);
+            }
+        }
+    );
 }
 
+// İlk bağlantı
 checkAndConnect();
-setInterval(checkAndConnect, 60000);
 
+// 60 saniyede bir kontrol
+setInterval(() => {
+    if (!botActive && !manuallyStopped) {
+        checkAndConnect();
+    }
+}, 60000);
+
+
+// ==============================
 // API ROUTES
+// ==============================
+
+// Oyuncular
 app.get('/api/players', (req, res) => {
     res.header("Access-Control-Allow-Origin", "*");
-    res.json(bot && bot.players ? { onlineCount: Object.keys(bot.players).length, players: Object.keys(bot.players) } : { onlineCount: 0, players: [] });
+
+    res.json(
+        bot && bot.players
+            ? {
+                onlineCount: Object.keys(bot.players).length,
+                players: Object.keys(bot.players)
+            }
+            : {
+                onlineCount: 0,
+                players: []
+            }
+    );
 });
 
+// Bot durumu
 app.get('/api/status', (req, res) => {
     res.header("Access-Control-Allow-Origin", "*");
-    res.json({ active: botActive });
+
+    res.json({
+        active: botActive
+    });
 });
 
+// Sohbet geçmişi
 app.get('/api/chat', (req, res) => {
     res.header("Access-Control-Allow-Origin", "*");
+
     if (fs.existsSync('chat.json')) {
-        try { res.json(JSON.parse(fs.readFileSync('chat.json', 'utf8'))); } catch(e) { res.json([]); }
-    } else { res.json([]); }
+        try {
+            res.json(JSON.parse(fs.readFileSync('chat.json', 'utf8')));
+        } catch (e) {
+            res.json([]);
+        }
+    } else {
+        res.json([]);
+    }
 });
 
+// Sohbet mesajı gönder
 app.post('/api/send-chat', (req, res) => {
     res.header("Access-Control-Allow-Origin", "*");
+
     const { message } = req.body;
-    if (bot && message) {
+
+    if (bot && botActive && message) {
         bot.chat(message);
         res.json({ status: 'Başarılı' });
     } else {
@@ -176,14 +305,103 @@ app.post('/api/send-chat', (req, res) => {
     }
 });
 
+// Bot başlat
 app.post('/api/start', (req, res) => {
     res.header("Access-Control-Allow-Origin", "*");
-    if (!botActive) { createBot(); res.json({ message: 'Başlatıldı' }); } 
-    else { res.json({ message: 'Zaten aktif' }); } 
+
+    manuallyStopped = false;
+
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+
+    if (!botActive) {
+        checkAndConnect();
+        res.json({ message: 'Başlatma denendi' });
+    } else {
+        res.json({ message: 'Zaten aktif' });
+    }
 });
 
+// Bot durdur
 app.post('/api/stop', (req, res) => {
     res.header("Access-Control-Allow-Origin", "*");
-    if(bot) { bot.quit(); botActive = false; res.json({ message: 'Durduruldu' }); } 
-    else { res.json({ message: 'Bot yok' }); } 
+
+    manuallyStopped = true;
+
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+
+    if (bot) {
+        bot.quit();
+        botActive = false;
+        res.json({ message: 'Durduruldu' });
+    } else {
+        res.json({ message: 'Bot zaten kapalı' });
+    }
+});
+
+// CPU ve RAM bilgileri
+app.get('/api/metrics', (req, res) => {
+    res.header("Access-Control-Allow-Origin", "*");
+
+    const currentCpu = process.cpuUsage();
+    const currentTime = process.hrtime.bigint();
+
+    const elapsed = Number(currentTime - previousCpuTime) / 1e9;
+
+    const cpuElapsed =
+        (currentCpu.user - previousCpu.user +
+        currentCpu.system - previousCpu.system) / 1e6;
+
+    const cpuPercent = elapsed > 0
+        ? Math.min(100, Math.round(cpuElapsed / elapsed * 100))
+        : 0;
+
+    previousCpu = currentCpu;
+    previousCpuTime = currentTime;
+
+    const memoryUsedMb = Math.round(
+        process.memoryUsage().rss / 1024 / 1024
+    );
+
+    const memoryTotalMb = Math.round(
+        os.totalmem() / 1024 / 1024
+    );
+
+    res.json({
+        cpuPercent,
+        memoryUsedMb,
+        memoryTotalMb
+    });
+});
+
+// Botu yeniden bağla
+app.post('/api/reconnect', (req, res) => {
+    res.header("Access-Control-Allow-Origin", "*");
+
+    if (botActive && bot) {
+        manuallyStopped = true;
+        botActive = false;
+        bot.quit();
+
+        manuallyStopped = false;
+        scheduleReconnect(2000);
+
+        res.json({
+            status: "success",
+            message: "Bot yeniden bağlanıyor."
+        });
+    } else {
+        manuallyStopped = false;
+        checkAndConnect();
+
+        res.json({
+            status: "success",
+            message: "Bağlantı deneniyor."
+        });
+    }
 });
