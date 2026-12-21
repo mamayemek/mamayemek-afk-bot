@@ -27,25 +27,66 @@ let manuallyStopped = false;
 let previousCpu = process.cpuUsage();
 let previousCpuTime = process.hrtime.bigint();
 
+// ==============================
+// SOHBET SİSTEMİ
+// ==============================
+
+function getCurrentTime() {
+    return new Date().toLocaleTimeString('tr-TR', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false
+    });
+}
+
 // Sohbet mesajlarını kaydet
-function saveChatMessage(username, message) {
+function saveChatMessage(user, message) {
+    if (!message || !String(message).trim()) return;
+
     let messages = [];
 
     if (fs.existsSync('chat.json')) {
         try {
             messages = JSON.parse(fs.readFileSync('chat.json', 'utf8'));
+
+            if (!Array.isArray(messages)) {
+                messages = [];
+            }
         } catch (e) {
             messages = [];
         }
     }
 
-    messages.push({ user: username, msg: message });
+    messages.push({
+        user: String(user || 'Sunucu'),
+        msg: String(message),
+        time: getCurrentTime()
+    });
 
-    if (messages.length > 100) {
-        messages.shift();
+    // Son 200 mesajı sakla
+    messages = messages.slice(-200);
+
+    try {
+        fs.writeFileSync('chat.json', JSON.stringify(messages));
+    } catch (e) {
+        console.log('Sohbet kaydetme hatası:', e.message);
     }
+}
 
-    fs.writeFileSync('chat.json', JSON.stringify(messages));
+// Botun gönderdiği mesajları kaydet
+function sendBotChat(message, saveMessage = true) {
+    if (!bot || !botActive || !message) return;
+
+    try {
+        bot.chat(message);
+
+        if (saveMessage) {
+            saveChatMessage(bot.username || username, message);
+        }
+    } catch (e) {
+        console.log('Mesaj gönderme hatası:', e.message);
+    }
 }
 
 // Yeniden bağlanma zamanlayıcısı
@@ -58,7 +99,10 @@ function scheduleReconnect(delay = 5000) {
     }, delay);
 }
 
-// Bot oluştur
+// ==============================
+// BOT OLUŞTUR
+// ==============================
+
 function createBot() {
     if (botActive) return;
 
@@ -148,7 +192,10 @@ function createBot() {
         }
     }
 
-    // Sohbet
+    // ==============================
+    // OYUNCU SOHBET MESAJLARI
+    // ==============================
+
     bot.on('chat', (playerName, message) => {
         if (playerName === bot.username) return;
 
@@ -156,7 +203,54 @@ function createBot() {
         saveChatMessage(playerName, message);
     });
 
-    // Hasar tepkisi
+    // ==============================
+    // SUNUCU VE SİSTEM MESAJLARI
+    // ==============================
+
+    bot.on('message', (jsonMsg, position) => {
+        try {
+            const message = jsonMsg.toString();
+
+            if (!message || !message.trim()) return;
+
+            // Normal oyuncu sohbetleri zaten chat eventiyle kaydediliyor.
+            // Böylece aynı mesaj iki kere görünmez.
+            if (String(position) === 'chat') return;
+
+            console.log(`[${position || 'Sunucu'}] ${message}`);
+
+            saveChatMessage('Sunucu', message);
+        } catch (e) {
+            console.log('Sistem mesajı okunamadı:', e.message);
+        }
+    });
+
+    // ==============================
+    // OYUNCU GİRİŞ / ÇIKIŞ BİLDİRİMLERİ
+    // ==============================
+
+    bot.on('playerJoined', (player) => {
+        if (!player || !player.username) return;
+
+        const message = `${player.username} sunucuya katıldı.`;
+
+        console.log(message);
+        saveChatMessage('Sunucu', message);
+    });
+
+    bot.on('playerLeft', (player) => {
+        if (!player || !player.username) return;
+
+        const message = `${player.username} sunucudan ayrıldı.`;
+
+        console.log(message);
+        saveChatMessage('Sunucu', message);
+    });
+
+    // ==============================
+    // HASAR TEPKİSİ
+    // ==============================
+
     bot.on('entityHurt', (entity) => {
         if (entity === bot.entity && bot.entity) {
             const yaw = bot.entity.yaw;
@@ -172,16 +266,21 @@ function createBot() {
         console.log("Sunucuya giriş yapıldı.");
     });
 
+    // ==============================
+    // SPAWN / GİRİŞ
+    // ==============================
+
     bot.on('spawn', () => {
         connected = 0;
 
         console.log("Spawn olundu, giriş yapılıyor...");
 
-        bot.chat('/register nexaria nexaria');
+        // Giriş komutları sohbet geçmişine kaydedilmez.
+        sendBotChat('/register nexaria nexaria', false);
 
         setTimeout(() => {
             if (botActive && bot) {
-                bot.chat('/login nexaria');
+                sendBotChat('/login nexaria', false);
             }
         }, 3000);
 
@@ -214,7 +313,10 @@ function createBot() {
     });
 }
 
-// Bağlantıyı kontrol et
+// ==============================
+// BAĞLANTIYI KONTROL ET
+// ==============================
+
 function checkAndConnect() {
     if (botActive || manuallyStopped) return;
 
@@ -282,7 +384,8 @@ app.get('/api/chat', (req, res) => {
 
     if (fs.existsSync('chat.json')) {
         try {
-            res.json(JSON.parse(fs.readFileSync('chat.json', 'utf8')));
+            const messages = JSON.parse(fs.readFileSync('chat.json', 'utf8'));
+            res.json(Array.isArray(messages) ? messages : []);
         } catch (e) {
             res.json([]);
         }
@@ -297,8 +400,9 @@ app.post('/api/send-chat', (req, res) => {
 
     const { message } = req.body;
 
-    if (bot && botActive && message) {
-        bot.chat(message);
+    if (bot && botActive && typeof message === 'string' && message.trim()) {
+        sendBotChat(message.trim());
+
         res.json({ status: 'Başarılı' });
     } else {
         res.status(400).json({ status: 'Hata' });
@@ -338,6 +442,7 @@ app.post('/api/stop', (req, res) => {
     if (bot) {
         bot.quit();
         botActive = false;
+
         res.json({ message: 'Durduruldu' });
     } else {
         res.json({ message: 'Bot zaten kapalı' });
@@ -386,6 +491,7 @@ app.post('/api/reconnect', (req, res) => {
     if (botActive && bot) {
         manuallyStopped = true;
         botActive = false;
+
         bot.quit();
 
         manuallyStopped = false;
