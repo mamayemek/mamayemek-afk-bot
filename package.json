@@ -1,4 +1,3 @@
-
 {
   "name": "afkbot",
   "version": "1.0.0",
@@ -15,8 +14,6 @@
     "fs": "0.0.1-security",
     "mineflayer": "^4.37.1",
     "minecraft-protocol": "^1.45.0",
-    "prismarine-viewer": "^1.33.0",
-    "canvas": "^3.2.5",
-    "http-proxy": "^1.18.1"
+    "canvas": "^3.2.5"
   }
 }
