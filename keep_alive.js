@@ -1,9 +1,5 @@
-
 const express = require('express');
-const http = require('http');
-
 const app = express();
-const server = http.createServer(app);
 
 app.use((req, res, next) => {
     res.setHeader(
@@ -33,11 +29,9 @@ app.use(express.json());
 function keep_alive() {
     const port = process.env.PORT || 5000;
 
-    if (server.listening) return;
-
-    server.listen(port, '0.0.0.0', () => {
+    app.listen(port, '0.0.0.0', () => {
         console.log('MCBot API aktif: ' + port);
     });
 }
 
-module.exports = { keep_alive, app, server };
+module.exports = { keep_alive, app };
