@@ -276,11 +276,11 @@ function createBot() {
         console.log("Spawn olundu, giriş yapılıyor...");
 
         // Giriş komutları sohbet geçmişine kaydedilmez.
-        sendBotChat('/register nexaria nexaria', false);
+        sendBotChat('', false);
 
         setTimeout(() => {
             if (botActive && bot) {
-                sendBotChat('/login nexaria', false);
+                sendBotChat('', false);
             }
         }, 3000);
 
