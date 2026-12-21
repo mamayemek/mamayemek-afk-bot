@@ -3,56 +3,14 @@ const mc = require('minecraft-protocol');
 const fs = require('fs');
 const os = require('os');
 const express = require('express');
-const httpProxy = require('http-proxy');
-const { mineflayer: mineflayerViewer } = require('prismarine-viewer');
-const { keep_alive, app, server } = require("./keep_alive");
+const { keep_alive, app } = require("./keep_alive");
 
 // ==============================
 // EXPRESS AYARLARI
 // ==============================
 
 app.use(express.json());
-
-// Prismarine Viewer proxy
-const viewerProxy = httpProxy.createProxyServer({
-    target: 'http://127.0.0.1:3007',
-    changeOrigin: true,
-    ws: true
-});
-
-viewerProxy.on('error', (err, req, res) => {
-    console.log('Viewer proxy hatası:', err.message);
-
-    if (res && typeof res.writeHead === 'function' && !res.headersSent) {
-        res.writeHead(502, {
-            'Content-Type': 'text/plain; charset=utf-8'
-        });
-
-        res.end(
-            'Viewer henüz hazır değil. Botun sunucuya bağlanmasını bekleyin.'
-        );
-    } else if (res && typeof res.destroy === 'function') {
-        res.destroy();
-    }
-});
-
-// WebSocket bağlantılarını Viewer'a aktar.
-server.on('upgrade', (req, socket, head) => {
-    const originalUrl = req.url || '/';
-
-    if (
-        originalUrl === '/viewer' ||
-        originalUrl.startsWith('/viewer/')
-    ) {
-        const rest = originalUrl.slice('/viewer'.length);
-
-        req.url = rest.startsWith('?')
-            ? '/' + rest
-            : (rest || '/');
-    }
-
-    viewerProxy.ws(req, socket, head);
-});
+keep_alive();
 
 // ==============================
 // CONFIG
@@ -70,10 +28,6 @@ let botActive = false;
 let bot = null;
 let reconnectTimer = null;
 let manuallyStopped = false;
-
-// Viewer ayarları
-const VIEWER_PORT = 3007;
-const VIEWER_DISTANCE = 4;
 
 // CPU ölçümü
 let previousCpu = process.cpuUsage();
@@ -147,21 +101,6 @@ function sendBotChat(message, saveMessage = true) {
 }
 
 // ==============================
-// VIEWER KAPATMA
-// ==============================
-
-function closeBotViewer(targetBot) {
-    if (!targetBot || !targetBot.viewer) return;
-
-    try {
-        targetBot.viewer.close();
-        console.log('Bot kamerası kapatıldı.');
-    } catch (e) {
-        console.log('Viewer kapatma hatası:', e.message);
-    }
-}
-
-// ==============================
 // YENİDEN BAĞLANMA
 // ==============================
 
@@ -187,7 +126,6 @@ function createBot() {
     let connected = 0;
     let movementTimeout = null;
     let botEnded = false;
-    let viewerStartedForBot = false;
 
     bot = mineflayer.createBot({
         host: host,
@@ -222,31 +160,19 @@ function createBot() {
     // ==============================
 
     function randomMovement() {
-        if (
-            !botActive ||
-            connected === 0 ||
-            !currentBot ||
-            !currentBot.entity
-        ) {
+        if (!botActive || connected === 0 || !currentBot || !currentBot.entity) {
             return;
         }
 
         const waitTime = Math.floor(Math.random() * 12000) + 8000;
 
         movementTimeout = setTimeout(() => {
-            if (
-                !botActive ||
-                connected === 0 ||
-                !currentBot ||
-                !currentBot.entity
-            ) {
+            if (!botActive || connected === 0 || !currentBot || !currentBot.entity) {
                 return;
             }
 
             const currentYaw = currentBot.entity.yaw;
-            const targetYaw =
-                currentYaw + (Math.random() * 1.5) - 0.75;
-
+            const targetYaw = currentYaw + (Math.random() * 1.5) - 0.75;
             const targetPitch = (Math.random() * 0.6) - 0.3;
 
             currentBot.look(targetYaw, targetPitch, false);
@@ -256,8 +182,7 @@ function createBot() {
                 return;
             }
 
-            const moveDuration =
-                Math.floor(Math.random() * 2500) + 1500;
+            const moveDuration = Math.floor(Math.random() * 2500) + 1500;
 
             const actions = [
                 'forward',
@@ -279,12 +204,7 @@ function createBot() {
             currentBot.setControlState(action, true);
 
             const midLookTimeout = setTimeout(() => {
-                if (
-                    !botActive ||
-                    connected === 0 ||
-                    !currentBot ||
-                    !currentBot.entity
-                ) {
+                if (!botActive || connected === 0 || !currentBot || !currentBot.entity) {
                     return;
                 }
 
@@ -305,15 +225,11 @@ function createBot() {
     }
 
     function waitForGround() {
-        if (!currentBot || !currentBot.entity || !botActive) {
-            return;
-        }
+        if (!currentBot || !currentBot.entity || !botActive) return;
 
         if (currentBot.entity.onGround) {
             connected = 1;
-
             console.log("Yerde, hareketler başlatıldı!");
-
             randomMovement();
         } else {
             setTimeout(waitForGround, 500);
@@ -360,8 +276,7 @@ function createBot() {
     currentBot.on('playerJoined', (player) => {
         if (!player || !player.username) return;
 
-        const message =
-            `${player.username} sunucuya katıldı.`;
+        const message = `${player.username} sunucuya katıldı.`;
 
         console.log(message);
         saveChatMessage('Sunucu', message);
@@ -370,8 +285,7 @@ function createBot() {
     currentBot.on('playerLeft', (player) => {
         if (!player || !player.username) return;
 
-        const message =
-            `${player.username} sunucudan ayrıldı.`;
+        const message = `${player.username} sunucudan ayrıldı.`;
 
         console.log(message);
         saveChatMessage('Sunucu', message);
@@ -386,12 +300,8 @@ function createBot() {
             const yaw = currentBot.entity.yaw;
             const knockbackStrength = 0.4;
 
-            currentBot.entity.velocity.x +=
-                -Math.sin(yaw) * knockbackStrength;
-
-            currentBot.entity.velocity.z +=
-                Math.cos(yaw) * knockbackStrength;
-
+            currentBot.entity.velocity.x += -Math.sin(yaw) * knockbackStrength;
+            currentBot.entity.velocity.z += Math.cos(yaw) * knockbackStrength;
             currentBot.entity.velocity.y += 0.2;
         }
     });
@@ -405,35 +315,13 @@ function createBot() {
     });
 
     // ==============================
-    // SPAWN + BOT KAMERASI
+    // SPAWN
     // ==============================
 
     currentBot.on('spawn', () => {
         connected = 0;
 
         console.log("Spawn olundu.");
-
-        if (!viewerStartedForBot) {
-            try {
-                mineflayerViewer(currentBot, {
-                    port: VIEWER_PORT,
-                    firstPerson: true,
-                    viewDistance: VIEWER_DISTANCE
-                });
-
-                viewerStartedForBot = true;
-
-                console.log(
-                    `Bot kamerası başlatıldı. Port: ${VIEWER_PORT}`
-                );
-
-            } catch (e) {
-                console.log(
-                    'Viewer başlatma hatası:',
-                    e.message
-                );
-            }
-        }
 
         setTimeout(waitForGround, 6000);
     });
@@ -452,8 +340,8 @@ function createBot() {
 
     currentBot.on('end', () => {
         if (botEnded) return;
-
         botEnded = true;
+
         botActive = false;
         connected = 0;
 
@@ -463,8 +351,6 @@ function createBot() {
 
         stopAllMovement();
 
-        closeBotViewer(currentBot);
-
         if (bot === currentBot) {
             bot = null;
         }
@@ -472,10 +358,7 @@ function createBot() {
         console.log("Bot bağlantısı kesildi.");
 
         if (!manuallyStopped) {
-            console.log(
-                "5 saniye sonra tekrar bağlanılacak..."
-            );
-
+            console.log("5 saniye sonra tekrar bağlanılacak...");
             scheduleReconnect(5000);
         }
     });
@@ -498,10 +381,7 @@ function checkAndConnect() {
             if (!err) {
                 createBot();
             } else {
-                console.log(
-                    "Sunucu kapalı, tekrar denenecek..."
-                );
-
+                console.log("Sunucu kapalı, tekrar denenecek...");
                 scheduleReconnect(10000);
             }
         }
@@ -577,14 +457,10 @@ app.post('/api/send-chat', (req, res) => {
         if (sent) {
             res.json({ status: 'Başarılı' });
         } else {
-            res.status(500).json({
-                status: 'Gönderilemedi'
-            });
+            res.status(500).json({ status: 'Gönderilemedi' });
         }
     } else {
-        res.status(400).json({
-            status: 'Hata'
-        });
+        res.status(400).json({ status: 'Hata' });
     }
 });
 
@@ -647,19 +523,16 @@ app.get('/api/metrics', (req, res) => {
     const currentCpu = process.cpuUsage();
     const currentTime = process.hrtime.bigint();
 
-    const elapsed =
-        Number(currentTime - previousCpuTime) / 1e9;
+    const elapsed = Number(currentTime - previousCpuTime) / 1e9;
 
-    const cpuElapsed = (
-        currentCpu.user - previousCpu.user +
-        currentCpu.system - previousCpu.system
-    ) / 1e6;
+    const cpuElapsed =
+        (
+            currentCpu.user - previousCpu.user +
+            currentCpu.system - previousCpu.system
+        ) / 1e6;
 
     const cpuPercent = elapsed > 0
-        ? Math.min(
-            100,
-            Math.round(cpuElapsed / elapsed * 100)
-        )
+        ? Math.min(100, Math.round(cpuElapsed / elapsed * 100))
         : 0;
 
     previousCpu = currentCpu;
@@ -708,38 +581,3 @@ app.post('/api/reconnect', (req, res) => {
         });
     }
 });
-
-// ==============================
-// VIEWER HTTP PROXY
-// ==============================
-
-// API yolları Express'te kalır.
-// Diğer HTTP istekleri Viewer'a aktarılır.
-
-app.use((req, res, next) => {
-    if (
-        req.path === '/api' ||
-        req.path.startsWith('/api/')
-    ) {
-        return next();
-    }
-
-    const originalUrl = req.url || '/';
-
-    if (
-        originalUrl === '/viewer' ||
-        originalUrl.startsWith('/viewer/') ||
-        originalUrl.startsWith('/viewer?')
-    ) {
-        const rest = originalUrl.slice('/viewer'.length);
-
-        req.url = rest.startsWith('?')
-            ? '/' + rest
-            : (rest || '/');
-    }
-
-    viewerProxy.web(req, res);
-});
-
-// Railway sunucusunu başlat
-keep_alive();
