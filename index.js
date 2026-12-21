@@ -1,9 +1,9 @@
-
 const mineflayer = require('mineflayer');
 const mc = require('minecraft-protocol');
 const fs = require('fs');
 const os = require('os');
 const express = require('express');
+const { mineflayer: mineflayerViewer } = require('prismarine-viewer');
 const { keep_alive, app } = require("./keep_alive");
 
 // ==============================
@@ -29,6 +29,10 @@ let botActive = false;
 let bot = null;
 let reconnectTimer = null;
 let manuallyStopped = false;
+
+// Viewer ayarları
+const VIEWER_PORT = 3007;
+const VIEWER_DISTANCE = 4;
 
 // CPU ölçümü
 let previousCpu = process.cpuUsage();
@@ -102,6 +106,21 @@ function sendBotChat(message, saveMessage = true) {
 }
 
 // ==============================
+// VIEWER KAPATMA
+// ==============================
+
+function closeBotViewer(targetBot) {
+    if (!targetBot || !targetBot.viewer) return;
+
+    try {
+        targetBot.viewer.close();
+        console.log('Bot kamerası kapatıldı.');
+    } catch (e) {
+        console.log('Viewer kapatma hatası:', e.message);
+    }
+}
+
+// ==============================
 // YENİDEN BAĞLANMA
 // ==============================
 
@@ -127,6 +146,7 @@ function createBot() {
     let connected = 0;
     let movementTimeout = null;
     let botEnded = false;
+    let viewerStartedForBot = false;
 
     bot = mineflayer.createBot({
         host: host,
@@ -136,8 +156,10 @@ function createBot() {
         physicsEnabled: true
     });
 
+    const currentBot = bot;
+
     function stopAllMovement() {
-        if (!bot) return;
+        if (!currentBot) return;
 
         [
             'forward',
@@ -149,7 +171,7 @@ function createBot() {
             'sprint'
         ].forEach(ctrl => {
             try {
-                bot.setControlState(ctrl, false);
+                currentBot.setControlState(ctrl, false);
             } catch (e) {}
         });
     }
@@ -159,22 +181,22 @@ function createBot() {
     // ==============================
 
     function randomMovement() {
-        if (!botActive || connected === 0 || !bot || !bot.entity) {
+        if (!botActive || connected === 0 || !currentBot || !currentBot.entity) {
             return;
         }
 
         const waitTime = Math.floor(Math.random() * 12000) + 8000;
 
         movementTimeout = setTimeout(() => {
-            if (!botActive || connected === 0 || !bot || !bot.entity) {
+            if (!botActive || connected === 0 || !currentBot || !currentBot.entity) {
                 return;
             }
 
-            const currentYaw = bot.entity.yaw;
+            const currentYaw = currentBot.entity.yaw;
             const targetYaw = currentYaw + (Math.random() * 1.5) - 0.75;
             const targetPitch = (Math.random() * 0.6) - 0.3;
 
-            bot.look(targetYaw, targetPitch, false);
+            currentBot.look(targetYaw, targetPitch, false);
 
             if (Math.random() < 0.3) {
                 randomMovement();
@@ -197,17 +219,17 @@ function createBot() {
             ];
 
             if (action === 'forward' && Math.random() < 0.4) {
-                bot.setControlState('sprint', true);
+                currentBot.setControlState('sprint', true);
             }
 
-            bot.setControlState(action, true);
+            currentBot.setControlState(action, true);
 
             const midLookTimeout = setTimeout(() => {
-                if (!botActive || connected === 0 || !bot || !bot.entity) {
+                if (!botActive || connected === 0 || !currentBot || !currentBot.entity) {
                     return;
                 }
 
-                bot.look(
+                currentBot.look(
                     targetYaw + (Math.random() * 0.4) - 0.2,
                     targetPitch,
                     false
@@ -224,9 +246,9 @@ function createBot() {
     }
 
     function waitForGround() {
-        if (!bot || !bot.entity || !botActive) return;
+        if (!currentBot || !currentBot.entity || !botActive) return;
 
-        if (bot.entity.onGround) {
+        if (currentBot.entity.onGround) {
             connected = 1;
             console.log("Yerde, hareketler başlatıldı!");
             randomMovement();
@@ -239,8 +261,8 @@ function createBot() {
     // OYUNCU SOHBETİ
     // ==============================
 
-    bot.on('chat', (playerName, message) => {
-        if (playerName === bot.username) return;
+    currentBot.on('chat', (playerName, message) => {
+        if (playerName === currentBot.username) return;
 
         console.log(`${playerName}: ${message}`);
 
@@ -251,13 +273,12 @@ function createBot() {
     // SUNUCU VE SİSTEM MESAJLARI
     // ==============================
 
-    bot.on('message', (jsonMsg, position) => {
+    currentBot.on('message', (jsonMsg, position) => {
         try {
             const message = jsonMsg.toString();
 
             if (!message || !message.trim()) return;
 
-            // Normal oyuncu sohbetleri chat eventiyle kaydedilir.
             if (String(position) === 'chat') return;
 
             console.log(`[Sunucu] ${message}`);
@@ -273,7 +294,7 @@ function createBot() {
     // OYUNCU GİRİŞ / ÇIKIŞ
     // ==============================
 
-    bot.on('playerJoined', (player) => {
+    currentBot.on('playerJoined', (player) => {
         if (!player || !player.username) return;
 
         const message = `${player.username} sunucuya katıldı.`;
@@ -282,7 +303,7 @@ function createBot() {
         saveChatMessage('Sunucu', message);
     });
 
-    bot.on('playerLeft', (player) => {
+    currentBot.on('playerLeft', (player) => {
         if (!player || !player.username) return;
 
         const message = `${player.username} sunucudan ayrıldı.`;
@@ -295,14 +316,14 @@ function createBot() {
     // HASAR TEPKİSİ
     // ==============================
 
-    bot.on('entityHurt', (entity) => {
-        if (entity === bot.entity && bot.entity) {
-            const yaw = bot.entity.yaw;
+    currentBot.on('entityHurt', (entity) => {
+        if (entity === currentBot.entity && currentBot.entity) {
+            const yaw = currentBot.entity.yaw;
             const knockbackStrength = 0.4;
 
-            bot.entity.velocity.x += -Math.sin(yaw) * knockbackStrength;
-            bot.entity.velocity.z += Math.cos(yaw) * knockbackStrength;
-            bot.entity.velocity.y += 0.2;
+            currentBot.entity.velocity.x += -Math.sin(yaw) * knockbackStrength;
+            currentBot.entity.velocity.z += Math.cos(yaw) * knockbackStrength;
+            currentBot.entity.velocity.y += 0.2;
         }
     });
 
@@ -310,27 +331,38 @@ function createBot() {
     // LOGIN
     // ==============================
 
-    bot.on('login', () => {
+    currentBot.on('login', () => {
         console.log("Sunucuya giriş yapıldı.");
     });
 
     // ==============================
-    // SPAWN
+    // SPAWN + BOT KAMERASI
     // ==============================
 
-    bot.on('spawn', () => {
+    currentBot.on('spawn', () => {
         connected = 0;
 
-        console.log("Spawn olundu, giriş yapılıyor...");
+        console.log("Spawn olundu.");
 
-        // Giriş komutları sohbet geçmişine kaydedilmez.
-        sendBotChat('', false);
+        // Viewer yalnızca bir kez başlatılır.
+        if (!viewerStartedForBot) {
+            try {
+                mineflayerViewer(currentBot, {
+                    port: VIEWER_PORT,
+                    firstPerson: true,
+                    viewDistance: VIEWER_DISTANCE
+                });
 
-        setTimeout(() => {
-            if (botActive && bot) {
-                sendBotChat('', false);
+                viewerStartedForBot = true;
+
+                console.log(
+                    `Bot kamerası başlatıldı. Port: ${VIEWER_PORT}`
+                );
+
+            } catch (e) {
+                console.log('Viewer başlatma hatası:', e.message);
             }
-        }, 3000);
+        }
 
         setTimeout(waitForGround, 6000);
     });
@@ -339,7 +371,7 @@ function createBot() {
     // HATA
     // ==============================
 
-    bot.on('error', (err) => {
+    currentBot.on('error', (err) => {
         console.log('Hata:', err.message);
     });
 
@@ -347,7 +379,7 @@ function createBot() {
     // BAĞLANTI KESİLDİ
     // ==============================
 
-    bot.on('end', () => {
+    currentBot.on('end', () => {
         if (botEnded) return;
         botEnded = true;
 
@@ -359,6 +391,13 @@ function createBot() {
         }
 
         stopAllMovement();
+
+        // Viewer sunucusunu kapat.
+        closeBotViewer(currentBot);
+
+        if (bot === currentBot) {
+            bot = null;
+        }
 
         console.log("Bot bağlantısı kesildi.");
 
@@ -402,7 +441,6 @@ setInterval(() => {
         checkAndConnect();
     }
 }, 60000);
-
 
 // ==============================
 // API ROUTES
