@@ -29,6 +29,7 @@ let bot = null;
 let reconnectTimer = null;
 let manuallyStopped = false;
 
+// CPU ölçümü
 let previousCpu = process.cpuUsage();
 let previousCpuTime = process.hrtime.bigint();
 
@@ -56,34 +57,52 @@ function readChatMessages() {
 
         return Array.isArray(messages) ? messages : [];
     } catch (e) {
-        console.log('Chat geçmişi okunamadı:', e.message);
         return [];
     }
 }
 
 function saveChatMessage(user, message) {
-    if (message === undefined || message === null) return;
-
-    const cleanMessage = String(message).trim();
-
-    if (!cleanMessage) return;
+    if (!message || !String(message).trim()) return;
 
     const messages = readChatMessages();
 
     messages.push({
         user: String(user || 'Sunucu'),
-        msg: cleanMessage,
+        msg: String(message).trim(),
         time: getCurrentTime()
     });
 
     try {
         fs.writeFileSync(
             'chat.json',
-            JSON.stringify(messages.slice(-200), null, 2)
+            JSON.stringify(messages.slice(-200))
         );
     } catch (e) {
         console.log('Sohbet kaydetme hatası:', e.message);
     }
+}
+
+// Minecraft sohbet biçimini ayıkla:
+// <OyuncuAdı> >> Mesaj
+
+function parseVisibleChat(text) {
+    const message = String(text || '').trim();
+
+    const playerMatch = message.match(
+        /^<([^>]+)>\s*>>\s*(.*)$/
+    );
+
+    if (playerMatch) {
+        return {
+            user: playerMatch[1].trim(),
+            msg: playerMatch[2].trim()
+        };
+    }
+
+    return {
+        user: 'Sunucu',
+        msg: message
+    };
 }
 
 // Bot mesajı gönderme
@@ -106,61 +125,6 @@ function sendBotChat(message, saveMessage = true) {
 }
 
 // ==============================
-// MESAJ GÖNDERENİNİ AYIKLAMA
-// ==============================
-
-function parseVisibleChat(message) {
-    const text = String(message || '').trim();
-
-    if (!text) {
-        return {
-            user: 'Sunucu',
-            msg: ''
-        };
-    }
-
-    // <Oyuncu> Mesaj
-    let match = text.match(/^<([^>]+)>\s*(.*)$/);
-
-    if (match) {
-        return {
-            user: match[1],
-            msg: match[2]
-        };
-    }
-
-    // [VIP] Oyuncu: Mesaj
-    match = text.match(
-        /^(?:\[([^\]]+)\]\s*)?([A-Za-z0-9_]{1,16})\s*:\s*(.*)$/
-    );
-
-    if (match) {
-        return {
-            user: match[2],
-            msg: match[3]
-        };
-    }
-
-    // [VIP] Oyuncu » Mesaj
-    match = text.match(
-        /^(?:\[([^\]]+)\]\s*)?([A-Za-z0-9_]{1,16})\s*[»›»>]\s*(.*)$/
-    );
-
-    if (match) {
-        return {
-            user: match[2],
-            msg: match[3]
-        };
-    }
-
-    // [VIP] Oyuncu: veya Oyuncu » gibi özel formatlar
-    return {
-        user: 'Sunucu',
-        msg: text
-    };
-}
-
-// ==============================
 // YENİDEN BAĞLANMA
 // ==============================
 
@@ -178,26 +142,27 @@ function scheduleReconnect(delay = 5000) {
 // ==============================
 
 function createBot() {
-    if (botActive || manuallyStopped) return;
+    if (botActive) return;
 
     botActive = true;
+    manuallyStopped = false;
 
-    let connected = false;
+    let connected = 0;
     let movementTimeout = null;
     let botEnded = false;
 
     bot = mineflayer.createBot({
-        host,
-        port,
-        username,
-        version,
+        host: host,
+        port: port,
+        username: username,
+        version: version,
         physicsEnabled: true
     });
 
     const currentBot = bot;
 
     // ==============================
-    // HAREKETLERİ DURDUR
+    // HAREKET KONTROLLERİ
     // ==============================
 
     function stopAllMovement() {
@@ -211,9 +176,9 @@ function createBot() {
             'jump',
             'sneak',
             'sprint'
-        ].forEach(control => {
+        ].forEach(ctrl => {
             try {
-                currentBot.setControlState(control, false);
+                currentBot.setControlState(ctrl, false);
             } catch (e) {}
         });
     }
@@ -225,31 +190,30 @@ function createBot() {
     function randomMovement() {
         if (
             !botActive ||
-            !connected ||
+            connected === 0 ||
+            !currentBot ||
             !currentBot.entity
         ) {
             return;
         }
 
-        const waitTime =
-            Math.floor(Math.random() * 12000) + 8000;
+        const waitTime = Math.floor(Math.random() * 12000) + 8000;
 
         movementTimeout = setTimeout(() => {
             if (
                 !botActive ||
-                !connected ||
+                connected === 0 ||
+                !currentBot ||
                 !currentBot.entity
             ) {
                 return;
             }
 
             const currentYaw = currentBot.entity.yaw;
-
             const targetYaw =
                 currentYaw + (Math.random() * 1.5) - 0.75;
 
-            const targetPitch =
-                (Math.random() * 0.6) - 0.3;
+            const targetPitch = (Math.random() * 0.6) - 0.3;
 
             currentBot.look(targetYaw, targetPitch, false);
 
@@ -270,8 +234,9 @@ function createBot() {
                 'right'
             ];
 
-            const action =
-                actions[Math.floor(Math.random() * actions.length)];
+            const action = actions[
+                Math.floor(Math.random() * actions.length)
+            ];
 
             if (action === 'forward' && Math.random() < 0.4) {
                 currentBot.setControlState('sprint', true);
@@ -282,7 +247,8 @@ function createBot() {
             const midLookTimeout = setTimeout(() => {
                 if (
                     !botActive ||
-                    !connected ||
+                    connected === 0 ||
+                    !currentBot ||
                     !currentBot.entity
                 ) {
                     return;
@@ -305,19 +271,11 @@ function createBot() {
     }
 
     function waitForGround() {
-        if (
-            !currentBot ||
-            !currentBot.entity ||
-            !botActive
-        ) {
-            return;
-        }
+        if (!currentBot || !currentBot.entity || !botActive) return;
 
         if (currentBot.entity.onGround) {
-            connected = true;
-
+            connected = 1;
             console.log('Yerde, hareketler başlatıldı!');
-
             randomMovement();
         } else {
             setTimeout(waitForGround, 500);
@@ -328,75 +286,66 @@ function createBot() {
     // OYUNCU SOHBETİ
     // ==============================
 
+    // Standart Mineflayer oyuncu sohbeti.
+    // Gönderen adı doğrudan olaydan alınır.
+
     currentBot.on('chat', (playerName, message) => {
-        try {
-            if (!playerName || !message) return;
+        if (!playerName || !message) return;
 
-            if (playerName === currentBot.username) return;
+        if (playerName === currentBot.username) return;
 
-            console.log(`[Oyuncu] ${playerName}: ${message}`);
+        console.log(`[Oyuncu] ${playerName}: ${message}`);
 
-            saveChatMessage(playerName, message);
+        saveChatMessage(playerName, message);
+    });
 
-        } catch (e) {
-            console.log('Oyuncu sohbeti hatası:', e.message);
-        }
+    // Sunucuda ekranda görünen sohbet metni.
+    // <OyuncuAdı> >> Mesaj biçimini buradan yakalar.
+
+    currentBot.on('messagestr', (message, position) => {
+        if (!message) return;
+
+        if (String(position || '') === 'game_info') return;
+
+        const visibleMessage = String(message).trim();
+
+        if (!visibleMessage) return;
+
+        const parsed = parseVisibleChat(visibleMessage);
+
+        console.log(
+            `[Görünen Mesaj] ${parsed.user}: ${parsed.msg}`
+        );
+
+        saveChatMessage(parsed.user, parsed.msg);
     });
 
     // ==============================
-    // EKRANDA GÖRÜNEN TÜM MESAJLAR
-    // ==============================
-
-    currentBot.on('messagestr', (message, position, jsonMsg) => {
-        try {
-            if (!message) return;
-
-            const visibleMessage = String(message).trim();
-
-            if (!visibleMessage) return;
-
-            const messagePosition = String(position || '');
-
-            // Action bar mesajlarını alma.
-            if (messagePosition === 'game_info') return;
-
-            const parsed = parseVisibleChat(visibleMessage);
-
-            if (!parsed.msg) return;
-
-            console.log(
-                `[Görünen Mesaj] ${parsed.user}: ${parsed.msg}`
-            );
-
-            saveChatMessage(parsed.user, parsed.msg);
-
-        } catch (e) {
-            console.log('Görünen mesaj okunamadı:', e.message);
-        }
-    });
-
-    // ==============================
-    // SUNUCU MESAJLARI
+    // SUNUCU VE SİSTEM MESAJLARI
     // ==============================
 
     currentBot.on('message', (jsonMsg, position) => {
         try {
             if (!jsonMsg) return;
 
+            if (String(position || '') === 'game_info') return;
+
+            // Oyuncu sohbetini messagestr yakalıyor.
+            // Burada yalnızca diğer sistem mesajlarını kaydet.
+            if (String(position || '') === 'chat') return;
+
             const message = jsonMsg.toString().trim();
 
             if (!message) return;
 
-            const messagePosition = String(position || '');
+            const parsed = parseVisibleChat(message);
 
-            if (messagePosition === 'game_info') return;
+            console.log(`[Sunucu Mesajı] ${parsed.msg}`);
 
-            console.log(`[Sunucu Mesajı] ${message}`);
-
-            saveChatMessage('Sunucu', message);
+            saveChatMessage(parsed.user, parsed.msg);
 
         } catch (e) {
-            console.log('Sunucu mesajı okunamadı:', e.message);
+            console.log('Sistem mesajı okunamadı:', e.message);
         }
     });
 
@@ -404,25 +353,21 @@ function createBot() {
     // OYUNCU GİRİŞ / ÇIKIŞ
     // ==============================
 
-    currentBot.on('playerJoined', player => {
+    currentBot.on('playerJoined', (player) => {
         if (!player || !player.username) return;
 
-        const message =
-            `${player.username} sunucuya katıldı.`;
+        const message = `${player.username} sunucuya katıldı.`;
 
         console.log(message);
-
         saveChatMessage('Sunucu', message);
     });
 
-    currentBot.on('playerLeft', player => {
+    currentBot.on('playerLeft', (player) => {
         if (!player || !player.username) return;
 
-        const message =
-            `${player.username} sunucudan ayrıldı.`;
+        const message = `${player.username} sunucudan ayrıldı.`;
 
         console.log(message);
-
         saveChatMessage('Sunucu', message);
     });
 
@@ -430,7 +375,7 @@ function createBot() {
     // HASAR TEPKİSİ
     // ==============================
 
-    currentBot.on('entityHurt', entity => {
+    currentBot.on('entityHurt', (entity) => {
         if (entity === currentBot.entity && currentBot.entity) {
             const yaw = currentBot.entity.yaw;
             const knockbackStrength = 0.4;
@@ -458,7 +403,7 @@ function createBot() {
     // ==============================
 
     currentBot.on('spawn', () => {
-        connected = false;
+        connected = 0;
 
         console.log('Spawn olundu.');
 
@@ -469,8 +414,8 @@ function createBot() {
     // HATA
     // ==============================
 
-    currentBot.on('error', err => {
-        console.log('Bot hatası:', err.message);
+    currentBot.on('error', (err) => {
+        console.log('Hata:', err.message);
     });
 
     // ==============================
@@ -482,7 +427,7 @@ function createBot() {
 
         botEnded = true;
         botActive = false;
-        connected = false;
+        connected = 0;
 
         if (movementTimeout) {
             clearTimeout(movementTimeout);
@@ -504,7 +449,7 @@ function createBot() {
 }
 
 // ==============================
-// BAĞLANTI KONTROLÜ
+// BAĞLANTIYI KONTROL ET
 // ==============================
 
 function checkAndConnect() {
@@ -512,11 +457,11 @@ function checkAndConnect() {
 
     mc.ping(
         {
-            host,
-            port,
+            host: host,
+            port: port,
             closeTimeout: 8000
         },
-        err => {
+        (err) => {
             if (!err) {
                 createBot();
             } else {
@@ -582,7 +527,7 @@ app.get('/api/chat', (req, res) => {
 app.post('/api/send-chat', (req, res) => {
     res.header('Access-Control-Allow-Origin', '*');
 
-    const { message } = req.body || {};
+    const { message } = req.body;
 
     if (
         bot &&
@@ -593,18 +538,12 @@ app.post('/api/send-chat', (req, res) => {
         const sent = sendBotChat(message.trim());
 
         if (sent) {
-            res.json({
-                status: 'Başarılı'
-            });
+            res.json({ status: 'Başarılı' });
         } else {
-            res.status(500).json({
-                status: 'Gönderilemedi'
-            });
+            res.status(500).json({ status: 'Gönderilemedi' });
         }
     } else {
-        res.status(400).json({
-            status: 'Hata'
-        });
+        res.status(400).json({ status: 'Hata' });
     }
 });
 
@@ -709,7 +648,6 @@ app.post('/api/reconnect', (req, res) => {
         bot.quit();
 
         manuallyStopped = false;
-
         scheduleReconnect(2000);
 
         res.json({
@@ -718,7 +656,6 @@ app.post('/api/reconnect', (req, res) => {
         });
     } else {
         manuallyStopped = false;
-
         checkAndConnect();
 
         res.json({
