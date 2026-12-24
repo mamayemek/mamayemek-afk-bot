@@ -34,7 +34,7 @@ let previousCpu = process.cpuUsage();
 let previousCpuTime = process.hrtime.bigint();
 
 // ==============================
-// SOHBET SİSTEMİ
+// SOHBET
 // ==============================
 
 function getCurrentTime() {
@@ -82,7 +82,6 @@ function saveChatMessage(user, message) {
     }
 }
 
-// Minecraft sohbet biçimini ayıkla:
 // <OyuncuAdı> >> Mesaj
 
 function parseVisibleChat(text) {
@@ -104,8 +103,6 @@ function parseVisibleChat(text) {
         msg: message
     };
 }
-
-// Bot mesajı gönderme
 
 function sendBotChat(message, saveMessage = true) {
     if (!bot || !botActive || !message) return false;
@@ -147,9 +144,15 @@ function createBot() {
     botActive = true;
     manuallyStopped = false;
 
-    let connected = 0;
-    let movementTimeout = null;
+    let connected = false;
     let botEnded = false;
+
+    let movementEnabled = false;
+    let isMoving = false;
+
+    let movementTimer = null;
+    let actionTimer = null;
+    let groundTimer = null;
 
     bot = mineflayer.createBot({
         host: host,
@@ -176,54 +179,94 @@ function createBot() {
             'jump',
             'sneak',
             'sprint'
-        ].forEach(ctrl => {
+        ].forEach(control => {
             try {
-                currentBot.setControlState(ctrl, false);
+                currentBot.setControlState(control, false);
             } catch (e) {}
         });
     }
 
+    function stopMovementTimers() {
+        if (movementTimer) {
+            clearTimeout(movementTimer);
+            movementTimer = null;
+        }
+
+        if (actionTimer) {
+            clearTimeout(actionTimer);
+            actionTimer = null;
+        }
+    }
+
+    function releaseMovement() {
+        if (actionTimer) {
+            clearTimeout(actionTimer);
+            actionTimer = null;
+        }
+
+        stopAllMovement();
+        isMoving = false;
+    }
+
+    function randomWait() {
+        return Math.floor(Math.random() * 12000) + 8000;
+    }
+
     // ==============================
-    // RASTGELE HAREKET
+    // YENİ HAREKET SİSTEMİ
     // ==============================
 
-    function randomMovement() {
+    function scheduleMovement(delay = randomWait()) {
         if (
             !botActive ||
-            connected === 0 ||
-            !currentBot ||
-            !currentBot.entity
+            !connected ||
+            !movementEnabled ||
+            botEnded ||
+            movementTimer
         ) {
             return;
         }
 
-        const waitTime = Math.floor(Math.random() * 12000) + 8000;
+        movementTimer = setTimeout(() => {
+            movementTimer = null;
 
-        movementTimeout = setTimeout(() => {
             if (
                 !botActive ||
-                connected === 0 ||
-                !currentBot ||
-                !currentBot.entity
+                !connected ||
+                !currentBot.entity ||
+                botEnded
             ) {
                 return;
             }
 
-            const currentYaw = currentBot.entity.yaw;
-            const targetYaw =
-                currentYaw + (Math.random() * 1.5) - 0.75;
-
-            const targetPitch = (Math.random() * 0.6) - 0.3;
-
-            currentBot.look(targetYaw, targetPitch, false);
-
-            if (Math.random() < 0.3) {
-                randomMovement();
+            // Havada hareket başlatma.
+            if (!currentBot.entity.onGround) {
+                scheduleMovement(500);
                 return;
             }
 
-            const moveDuration =
-                Math.floor(Math.random() * 2500) + 1500;
+            // Yerde değilse hareket başlatma.
+            const yaw = currentBot.entity.yaw;
+
+            const targetYaw =
+                yaw + (Math.random() * 1.5) - 0.75;
+
+            const targetPitch =
+                (Math.random() * 0.4) - 0.2;
+
+            try {
+                currentBot.look(
+                    targetYaw,
+                    targetPitch,
+                    false
+                );
+            } catch (e) {}
+
+            // Bazen sadece kamera yönünü değiştir.
+            if (Math.random() < 0.3) {
+                scheduleMovement(randomWait());
+                return;
+            }
 
             const actions = [
                 'forward',
@@ -238,56 +281,103 @@ function createBot() {
                 Math.floor(Math.random() * actions.length)
             ];
 
-            if (action === 'forward' && Math.random() < 0.4) {
-                currentBot.setControlState('sprint', true);
-            }
+            const duration =
+                Math.floor(Math.random() * 2500) + 1500;
 
-            currentBot.setControlState(action, true);
-
-            const midLookTimeout = setTimeout(() => {
+            // Hareketi başlat.
+            try {
                 if (
-                    !botActive ||
-                    connected === 0 ||
-                    !currentBot ||
-                    !currentBot.entity
+                    action === 'forward' &&
+                    Math.random() < 0.4
                 ) {
-                    return;
+                    currentBot.setControlState('sprint', true);
                 }
 
-                currentBot.look(
-                    targetYaw + (Math.random() * 0.4) - 0.2,
-                    targetPitch,
-                    false
-                );
-            }, moveDuration / 2);
+                currentBot.setControlState(action, true);
+                isMoving = true;
 
-            movementTimeout = setTimeout(() => {
-                clearTimeout(midLookTimeout);
-                stopAllMovement();
-                randomMovement();
-            }, moveDuration);
+            } catch (e) {
+                releaseMovement();
+                scheduleMovement(1000);
+                return;
+            }
 
-        }, waitTime);
+            actionTimer = setTimeout(() => {
+                actionTimer = null;
+
+                releaseMovement();
+
+                scheduleMovement(randomWait());
+
+            }, duration);
+
+        }, delay);
     }
 
+    // ==============================
+    // FİZİK KONTROLÜ
+    // ==============================
+
+    currentBot.on('physicsTick', () => {
+        if (
+            !botActive ||
+            !connected ||
+            !currentBot.entity ||
+            botEnded
+        ) {
+            return;
+        }
+
+        // Bot havadaysa hareket tuşlarını bırak.
+        if (!currentBot.entity.onGround && isMoving) {
+            console.log('Bot havada, hareket durduruldu.');
+
+            releaseMovement();
+
+            scheduleMovement(500);
+            return;
+        }
+
+        // Bot yere indiyse hareket sistemini devam ettir.
+        if (
+            currentBot.entity.onGround &&
+            movementEnabled &&
+            !isMoving &&
+            !movementTimer
+        ) {
+            scheduleMovement(randomWait());
+        }
+    });
+
+    // ==============================
+    // YERE İNMEYİ BEKLE
+    // ==============================
+
     function waitForGround() {
-        if (!currentBot || !currentBot.entity || !botActive) return;
+        if (
+            !currentBot ||
+            !currentBot.entity ||
+            !botActive ||
+            botEnded
+        ) {
+            return;
+        }
 
         if (currentBot.entity.onGround) {
-            connected = 1;
-            console.log('Yerde, hareketler başlatıldı!');
-            randomMovement();
+            connected = true;
+            movementEnabled = true;
+
+            console.log('Bot yere indi. Hareket sistemi aktif.');
+
+            scheduleMovement(3000);
         } else {
-            setTimeout(waitForGround, 500);
+            groundTimer = setTimeout(waitForGround, 500);
         }
     }
 
     // ==============================
     // OYUNCU SOHBETİ
     // ==============================
-
-    // Standart Mineflayer oyuncu sohbeti.
-    // Gönderen adı doğrudan olaydan alınır.
 
     currentBot.on('chat', (playerName, message) => {
         if (!playerName || !message) return;
@@ -298,9 +388,6 @@ function createBot() {
 
         saveChatMessage(playerName, message);
     });
-
-    // Sunucuda ekranda görünen sohbet metni.
-    // <OyuncuAdı> >> Mesaj biçimini buradan yakalar.
 
     currentBot.on('messagestr', (message, position) => {
         if (!message) return;
@@ -321,7 +408,7 @@ function createBot() {
     });
 
     // ==============================
-    // SUNUCU VE SİSTEM MESAJLARI
+    // SUNUCU MESAJLARI
     // ==============================
 
     currentBot.on('message', (jsonMsg, position) => {
@@ -329,9 +416,6 @@ function createBot() {
             if (!jsonMsg) return;
 
             if (String(position || '') === 'game_info') return;
-
-            // Oyuncu sohbetini messagestr yakalıyor.
-            // Burada yalnızca diğer sistem mesajlarını kaydet.
             if (String(position || '') === 'chat') return;
 
             const message = jsonMsg.toString().trim();
@@ -372,21 +456,25 @@ function createBot() {
     });
 
     // ==============================
-    // HASAR TEPKİSİ
+    // HASAR ALMA
     // ==============================
 
     currentBot.on('entityHurt', (entity) => {
-        if (entity === currentBot.entity && currentBot.entity) {
-            const yaw = currentBot.entity.yaw;
-            const knockbackStrength = 0.4;
+        if (entity !== currentBot.entity) return;
 
-            currentBot.entity.velocity.x +=
-                -Math.sin(yaw) * knockbackStrength;
+        console.log('Bot hasar aldı.');
 
-            currentBot.entity.velocity.z +=
-                Math.cos(yaw) * knockbackStrength;
+        // Elle velocity ekleme yok.
+        // Knockback Minecraft sunucu fiziğine bırakılır.
+        releaseMovement();
 
-            currentBot.entity.velocity.y += 0.2;
+        // Havadaysa physicsTick yere inene kadar bekler.
+        // Yerdeyse kısa süre sonra hareket devam eder.
+        if (
+            currentBot.entity &&
+            currentBot.entity.onGround
+        ) {
+            scheduleMovement(1500);
         }
     });
 
@@ -403,11 +491,19 @@ function createBot() {
     // ==============================
 
     currentBot.on('spawn', () => {
-        connected = 0;
+        connected = false;
+        movementEnabled = false;
+
+        stopMovementTimers();
+        releaseMovement();
 
         console.log('Spawn olundu.');
 
-        setTimeout(waitForGround, 6000);
+        if (groundTimer) {
+            clearTimeout(groundTimer);
+        }
+
+        groundTimer = setTimeout(waitForGround, 6000);
     });
 
     // ==============================
@@ -427,13 +523,17 @@ function createBot() {
 
         botEnded = true;
         botActive = false;
-        connected = 0;
+        connected = false;
+        movementEnabled = false;
 
-        if (movementTimeout) {
-            clearTimeout(movementTimeout);
+        stopMovementTimers();
+
+        if (groundTimer) {
+            clearTimeout(groundTimer);
+            groundTimer = null;
         }
 
-        stopAllMovement();
+        releaseMovement();
 
         if (bot === currentBot) {
             bot = null;
@@ -449,7 +549,7 @@ function createBot() {
 }
 
 // ==============================
-// BAĞLANTIYI KONTROL ET
+// BAĞLANTI KONTROLÜ
 // ==============================
 
 function checkAndConnect() {
