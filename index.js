@@ -34,7 +34,7 @@ let previousCpu = process.cpuUsage();
 let previousCpuTime = process.hrtime.bigint();
 
 // ==============================
-// SOHBET
+// SOHBET SİSTEMİ
 // ==============================
 
 function getCurrentTime() {
@@ -82,26 +82,40 @@ function saveChatMessage(user, message) {
     }
 }
 
-// <OyuncuAdı> >> Mesaj
+// Minecraft renk kodlarını temizle
+function cleanMinecraftText(text) {
+    return String(text || '')
+        .replace(/§[0-9a-fk-or]/gi, '')
+        .replace(/\u001b\[[0-9;]*m/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
 
+// Oyuncu mesajını ayıkla
 function parseVisibleChat(text) {
-    const message = String(text || '').trim();
+    const message = cleanMinecraftText(text);
 
-    const playerMatch = message.match(
-        /^<([^>]+)>\s*>>\s*(.*)$/
-    );
+    if (!message) return null;
 
-    if (playerMatch) {
-        return {
-            user: playerMatch[1].trim(),
-            msg: playerMatch[2].trim()
-        };
+    // <oyuncu> >> mesaj
+    const patterns = [
+        /<([^<>]+)>\s*>>\s*(.*)$/,
+        /<([^<>]+)>\s*>\s*(.*)$/,
+        /<([^<>]+)>\s*:\s*(.*)$/
+    ];
+
+    for (const pattern of patterns) {
+        const match = message.match(pattern);
+
+        if (match) {
+            return {
+                user: match[1].trim(),
+                msg: match[2].trim()
+            };
+        }
     }
 
-    return {
-        user: 'Sunucu',
-        msg: message
-    };
+    return null;
 }
 
 function sendBotChat(message, saveMessage = true) {
@@ -213,7 +227,7 @@ function createBot() {
     }
 
     // ==============================
-    // YENİ HAREKET SİSTEMİ
+    // HAREKET SİSTEMİ
     // ==============================
 
     function scheduleMovement(delay = randomWait()) {
@@ -239,13 +253,11 @@ function createBot() {
                 return;
             }
 
-            // Havada hareket başlatma.
             if (!currentBot.entity.onGround) {
                 scheduleMovement(500);
                 return;
             }
 
-            // Yerde değilse hareket başlatma.
             const yaw = currentBot.entity.yaw;
 
             const targetYaw =
@@ -262,7 +274,6 @@ function createBot() {
                 );
             } catch (e) {}
 
-            // Bazen sadece kamera yönünü değiştir.
             if (Math.random() < 0.3) {
                 scheduleMovement(randomWait());
                 return;
@@ -284,7 +295,6 @@ function createBot() {
             const duration =
                 Math.floor(Math.random() * 2500) + 1500;
 
-            // Hareketi başlat.
             try {
                 if (
                     action === 'forward' &&
@@ -306,7 +316,6 @@ function createBot() {
                 actionTimer = null;
 
                 releaseMovement();
-
                 scheduleMovement(randomWait());
 
             }, duration);
@@ -328,17 +337,14 @@ function createBot() {
             return;
         }
 
-        // Bot havadaysa hareket tuşlarını bırak.
         if (!currentBot.entity.onGround && isMoving) {
             console.log('Bot havada, hareket durduruldu.');
 
             releaseMovement();
-
             scheduleMovement(500);
             return;
         }
 
-        // Bot yere indiyse hareket sistemini devam ettir.
         if (
             currentBot.entity.onGround &&
             movementEnabled &&
@@ -379,6 +385,7 @@ function createBot() {
     // OYUNCU SOHBETİ
     // ==============================
 
+    // Mineflayer'ın standart oyuncu sohbeti
     currentBot.on('chat', (playerName, message) => {
         if (!playerName || !message) return;
 
@@ -389,22 +396,43 @@ function createBot() {
         saveChatMessage(playerName, message);
     });
 
+    // Sunucuda ekranda görünen sohbet biçimi
     currentBot.on('messagestr', (message, position) => {
         if (!message) return;
 
-        if (String(position || '') === 'game_info') return;
-
-        const visibleMessage = String(message).trim();
+        const visibleMessage = cleanMinecraftText(message);
 
         if (!visibleMessage) return;
 
+        // Önce oyuncu mesajı olup olmadığını kontrol et
         const parsed = parseVisibleChat(visibleMessage);
 
-        console.log(
-            `[Görünen Mesaj] ${parsed.user}: ${parsed.msg}`
-        );
+        if (parsed) {
+            console.log(
+                `[Oyuncu Mesajı] ${parsed.user}: ${parsed.msg}`
+            );
 
-        saveChatMessage(parsed.user, parsed.msg);
+            saveChatMessage(parsed.user, parsed.msg);
+            return;
+        }
+
+        // Sohbet kanalındaki tanınmayan mesajları
+        // yanlışlıkla Sunucu olarak kaydetme.
+        if (String(position || '') === 'chat') {
+            console.log(
+                '[CHAT DEBUG]',
+                JSON.stringify(visibleMessage),
+                'POSITION:',
+                position
+            );
+            return;
+        }
+
+        if (String(position || '') === 'game_info') return;
+
+        console.log(`[Sunucu] ${visibleMessage}`);
+
+        saveChatMessage('Sunucu', visibleMessage);
     });
 
     // ==============================
@@ -415,18 +443,28 @@ function createBot() {
         try {
             if (!jsonMsg) return;
 
-            if (String(position || '') === 'game_info') return;
-            if (String(position || '') === 'chat') return;
+            const messagePosition = String(position || '');
 
-            const message = jsonMsg.toString().trim();
+            // Oyuncu sohbetini messagestr / chat event'i işler.
+            if (messagePosition === 'chat') return;
+            if (messagePosition === 'game_info') return;
+
+            const message = cleanMinecraftText(
+                jsonMsg.toString()
+            );
 
             if (!message) return;
 
             const parsed = parseVisibleChat(message);
 
-            console.log(`[Sunucu Mesajı] ${parsed.msg}`);
+            if (parsed) {
+                saveChatMessage(parsed.user, parsed.msg);
+                return;
+            }
 
-            saveChatMessage(parsed.user, parsed.msg);
+            console.log(`[Sunucu Mesajı] ${message}`);
+
+            saveChatMessage('Sunucu', message);
 
         } catch (e) {
             console.log('Sistem mesajı okunamadı:', e.message);
@@ -464,12 +502,8 @@ function createBot() {
 
         console.log('Bot hasar aldı.');
 
-        // Elle velocity ekleme yok.
-        // Knockback Minecraft sunucu fiziğine bırakılır.
         releaseMovement();
 
-        // Havadaysa physicsTick yere inene kadar bekler.
-        // Yerdeyse kısa süre sonra hareket devam eder.
         if (
             currentBot.entity &&
             currentBot.entity.onGround
@@ -501,6 +535,7 @@ function createBot() {
 
         if (groundTimer) {
             clearTimeout(groundTimer);
+            groundTimer = null;
         }
 
         groundTimer = setTimeout(waitForGround, 6000);
